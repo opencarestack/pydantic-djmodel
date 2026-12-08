@@ -47,8 +47,11 @@ from pydantic_djmodel import register
 register("fhir.resources", __name__)
 ```
 
-The registry generates Django relationships for references with one
-registered target. Use Django's migration commands to create the tables.
+With `fhir.resources` 8.x, this discovers the concrete top-level FHIR R5
+resources automatically. Embedded values such as patient contacts and
+addresses stay in JSON fields. References with one registered target
+become Django relationships. Use Django's migration commands to create the
+tables.
 
 See [the installation and usage guide](https://github.com/hiperhealth/pydantic-djmodel/blob/main/docs/installation.md)
 for field mappings, defaults, and upgrading from 0.1.0.

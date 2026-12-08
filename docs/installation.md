@@ -91,24 +91,23 @@ generates the Django models, and registers their relationships.
 ```python
 from pydantic_djmodel import register
 
-fhir_models = register(
-    "fhir.resources",
-    __name__,
-    exclude=["fhir.resources.R4B", "fhir.resources.STU3", "AuditEvent"],
-)
+fhir_models = register("fhir.resources", __name__)
 ```
 
 `register()` accepts a package or module import path, or a list of paths.
 The return value maps generated classes by name, such as
-`fhir_models["Patient"]`. Omit `exclude` to register the entire package.
+`fhir_models["Patient"]`. With `fhir.resources` 8.x the root scans the
+concrete resources defined in R5. The same rule applies to individual
+R5 modules such as `fhir.resources.patient`. Embedded backbone elements,
+complex datatypes and contained resources are stored as JSON in the parent
+row. The root scan skips the bundled historical releases.
 Exclusions accept a bare class name such as `AuditEvent`, a fully qualified
 class name such as
-`fhir.resources.patient.PatientContact`, or a fully qualified module or
+`fhir.resources.patient.Patient`, or a fully qualified module or
 subpackage path. The scan skips excluded module trees.
 
 Root-level models keep their class names. Models in subpackages get the
-relative subpackage prefix. Scanning all of `fhir.resources` therefore
-produces `Patient`, `R4BPatient`, and `STU3Patient`. Keep the same discovery
+relative subpackage prefix. Keep the same discovery
 roots across migrations to preserve generated model names. The registry
 normalizes field names and prefixes Django's reserved names with `pydantic_`,
 so the FHIR `id` is stored in `pydantic_id` alongside Django's primary key.
@@ -117,8 +116,8 @@ An annotation referring to a registered Pydantic class becomes a
 `ForeignKey`. A list of one registered class becomes a `ManyToManyField`.
 The registry also reads FHIR reference metadata when `fhir.resources` is
 installed. Single-target references resolve within their FHIR release.
-Polymorphic references and references to excluded models use JSON. FHIR
-embedded data and canonical values keep their default field mappings.
+Polymorphic references and references to excluded models use JSON.
+FHIR canonical values keep their scalar mapping.
 Generated foreign keys protect linked rows from deletion. Assign resolved
 Django rows or their primary keys when saving a relationship.
 
@@ -131,6 +130,11 @@ migrations. Pydantic-only changes, such as validators that do not change a
 generated Django field, require no schema migration. Use
 `python manage.py makemigrations --check --dry-run` in CI to detect missing
 migrations.
+
+If a previous migration registered the entire FHIR package, the narrower
+R5 selection can generate `DeleteModel` operations for embedded types and
+older releases. Review those operations and migrate any data you need before
+applying them.
 
 If a JSON field with stored references is becoming a relationship, stage
 the change so a data migration can resolve those references to local rows.

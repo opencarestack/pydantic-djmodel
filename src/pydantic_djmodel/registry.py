@@ -20,7 +20,33 @@ def _modules(name: str, excluded: frozenset[str]) -> Iterator[ModuleType]:
     module = import_module(name)
     yield module
     for child in iter_modules(getattr(module, '__path__', ()), f'{name}.'):
+        # fhir.resources 8.x ships R5 in the root and older releases in
+        # separate packages, each with its own Resource hierarchy.
+        if name == 'fhir.resources' and child.ispkg:
+            continue
         yield from _modules(child.name, excluded)
+
+
+def _defined_schemas(module: ModuleType) -> Iterator[type[BaseModel]]:
+    base: type[BaseModel] = BaseModel
+    if module.__package__ == 'fhir.resources':
+        base = import_module('fhir.resources.resource').Resource
+        # The generated Python classes for these abstract R5 definitions
+        # are instantiable, so inspect.isabstract() cannot distinguish them.
+        if module.__name__.rsplit('.', 1)[-1] in {
+            'resource',
+            'domainresource',
+            'canonicalresource',
+            'metadataresource',
+        }:
+            return
+    for value in vars(module).values():
+        if (
+            isinstance(value, type)
+            and value.__module__ == module.__name__
+            and issubclass(value, base)
+        ):
+            yield value
 
 
 def _field_names(schema: type[BaseModel]) -> dict[str, str]:
@@ -109,7 +135,8 @@ class ModelRegistry:
 
         Exclude bare class names, fully qualified class names, or fully
         qualified module or package names. Entire excluded modules and
-        packages are skipped during the scan.
+        packages are skipped during the scan. The fhir.resources 8.x root
+        discovers concrete R5 resources.
         """
         excluded = frozenset(
             (exclude,) if isinstance(exclude, str) else exclude
@@ -125,13 +152,7 @@ class ModelRegistry:
                 part[:1].upper() + part[1:]
                 for part in parent.replace('.', '_').split('_')
             )
-            for value in vars(module).values():
-                if not (
-                    isinstance(value, type)
-                    and issubclass(value, BaseModel)
-                    and value.__module__ == module.__name__
-                ):
-                    continue
+            for value in _defined_schemas(module):
                 key = f'{module.__name__}.{value.__qualname__}'
                 if value.__name__ in excluded or key in excluded:
                     continue

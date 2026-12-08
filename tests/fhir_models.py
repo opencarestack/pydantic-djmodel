@@ -1,10 +1,14 @@
 """Discover FHIR schemas and adapt their names for Django tests."""
 
 from importlib import import_module
-from pkgutil import walk_packages
+from pkgutil import iter_modules
 
 import fhir.resources
 
+from fhir.resources.canonicalresource import CanonicalResource
+from fhir.resources.domainresource import DomainResource
+from fhir.resources.metadataresource import MetadataResource
+from fhir.resources.resource import Resource
 from pydantic import BaseModel
 from pydantic_djmodel.core import camel_to_snake
 
@@ -17,25 +21,22 @@ def schema_id(schema: type[BaseModel]) -> str:
 
 
 def discover_fhir_models() -> list[type[BaseModel]]:
-    """Find the Pydantic model classes defined by the package."""
+    """Find concrete resources in the installed R5 package for comparison."""
     schemas: set[type[BaseModel]] = set()
     package = fhir.resources
-    modules = [package.__name__]
-    modules.extend(
-        entry.name
-        for entry in walk_packages(package.__path__, f'{package.__name__}.')
-    )
-    for module_name in modules:
-        module = import_module(module_name)
-        # Count each schema at its definition, including nested resource types.
+    for entry in iter_modules(package.__path__, f'{package.__name__}.'):
+        if entry.ispkg:
+            continue
+        module = import_module(entry.name)
         schemas.update(
             value
             for value in vars(module).values()
-            if isinstance(value, type)
-            and issubclass(value, BaseModel)
-            and value.__module__ == module.__name__
+            if isinstance(value, type) and issubclass(value, Resource)
         )
-    assert schemas, 'No FHIR models were discovered'
+    schemas.difference_update(
+        {Resource, DomainResource, CanonicalResource, MetadataResource}
+    )
+    assert schemas, 'No R5 resources were discovered'
     return sorted(schemas, key=schema_id)
 
 
