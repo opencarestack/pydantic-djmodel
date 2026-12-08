@@ -100,8 +100,11 @@ def _configure_fhir_app(*, all_models: bool) -> None:
         ]
     )
     (package / 'models.py').write_text(
+        'from fhir.resources.resource import Resource\n'
         'from pydantic_djmodel import register\n'
-        f'register({packages!r}, __name__)\n',
+        'from tests.fhir_models import R5_EXCLUDE, r5_reference_target\n'
+        f'register({packages!r}, __name__, base_model=Resource, '
+        'exclude=R5_EXCLUDE, resolve_reference=r5_reference_target)\n',
         encoding='utf-8',
     )
     settings.INSTALLED_APPS = [FHIR_APP]

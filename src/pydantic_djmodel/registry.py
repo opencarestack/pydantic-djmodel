@@ -1,6 +1,6 @@
 """Discover Pydantic schemas and generate Django models as a graph."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from importlib import import_module
 from pkgutil import iter_modules
 from sys import modules as imported_modules
@@ -13,6 +13,8 @@ from pydantic.fields import FieldInfo
 
 from pydantic_djmodel.core import camel_to_snake, pydantic_to_django
 
+ReferenceResolver = Callable[[FieldInfo, object], str | None]
+
 
 def _modules(name: str, excluded: frozenset[str]) -> Iterator[ModuleType]:
     if any(name == path or name.startswith(f'{path}.') for path in excluded):
@@ -20,31 +22,17 @@ def _modules(name: str, excluded: frozenset[str]) -> Iterator[ModuleType]:
     module = import_module(name)
     yield module
     for child in iter_modules(getattr(module, '__path__', ()), f'{name}.'):
-        # fhir.resources 8.x ships R5 in the root and older releases in
-        # separate packages, each with its own Resource hierarchy.
-        if name == 'fhir.resources' and child.ispkg:
-            continue
         yield from _modules(child.name, excluded)
 
 
-def _defined_schemas(module: ModuleType) -> Iterator[type[BaseModel]]:
-    base: type[BaseModel] = BaseModel
-    if module.__package__ == 'fhir.resources':
-        base = import_module('fhir.resources.resource').Resource
-        # The generated Python classes for these abstract R5 definitions
-        # are instantiable, so inspect.isabstract() cannot distinguish them.
-        if module.__name__.rsplit('.', 1)[-1] in {
-            'resource',
-            'domainresource',
-            'canonicalresource',
-            'metadataresource',
-        }:
-            return
+def _defined_schemas(
+    module: ModuleType, base_model: type[BaseModel]
+) -> Iterator[type[BaseModel]]:
     for value in vars(module).values():
         if (
             isinstance(value, type)
             and value.__module__ == module.__name__
-            and issubclass(value, base)
+            and issubclass(value, base_model)
         ):
             yield value
 
@@ -90,36 +78,13 @@ def _relation_type(field: FieldInfo) -> tuple[object, bool, bool]:
     return annotation, multiple, nullable
 
 
-def _fhir_target(
-    field: FieldInfo,
-    annotation: object,
-    namespace: str,
-    candidates: dict[str, type[BaseModel]],
-) -> type[BaseModel] | None:
-    # FHIR uses custom types for references and for embedded data. Only a
-    # Reference with one concrete resource target becomes a database link.
-    if namespace != 'fhir.resources' and not namespace.startswith(
-        'fhir.resources.'
-    ):
-        return None
-    metadata = field.json_schema_extra
-    if not isinstance(metadata, dict):
-        return None
-    targets = metadata.get('enum_reference_types')
-    if not isinstance(targets, list) or len(targets) != 1:
-        return None
-    target = targets[0]
-    if not isinstance(target, str) or target in {'Resource', 'DomainResource'}:
-        return None
-    if annotation is not import_module(f'{namespace}.fhirtypes').ReferenceType:
-        return None
-    return candidates.get(target)
-
-
 class ModelRegistry:
     """Collect schemas from import paths and build related Django models."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, resolve_reference: ReferenceResolver | None = None
+    ) -> None:
+        self._resolve_reference = resolve_reference
         self._schemas: dict[str, type[BaseModel]] = {}
         self._names: dict[type[BaseModel], str] = {}
 
@@ -129,14 +94,18 @@ class ModelRegistry:
         return self._schemas.copy()
 
     def discover(
-        self, package: str, *, exclude: str | Iterable[str] = ()
+        self,
+        package: str,
+        *,
+        base_model: type[BaseModel] = BaseModel,
+        exclude: str | Iterable[str] = (),
     ) -> 'ModelRegistry':
         """Collect schemas defined in an importable module or package tree.
 
         Exclude bare class names, fully qualified class names, or fully
         qualified module or package names. Entire excluded modules and
-        packages are skipped during the scan. The fhir.resources 8.x root
-        discovers concrete R5 resources.
+        packages are skipped during the scan. Only subclasses of base_model
+        (including the base itself if discovered) are collected.
         """
         excluded = frozenset(
             (exclude,) if isinstance(exclude, str) else exclude
@@ -152,7 +121,7 @@ class ModelRegistry:
                 part[:1].upper() + part[1:]
                 for part in parent.replace('.', '_').split('_')
             )
-            for value in _defined_schemas(module):
+            for value in _defined_schemas(module, base_model):
                 key = f'{module.__name__}.{value.__qualname__}'
                 if value.__name__ in excluded or key in excluded:
                     continue
@@ -199,29 +168,26 @@ class ModelRegistry:
                 module_name,
                 app_label=app_label,
                 field_names=_field_names(schema),
-                field_overrides=self._relationships(
-                    schema, namespace, candidates
-                ),
+                field_overrides=self._relationships(schema, candidates),
             )
         return generated
 
     def _relationships(
         self,
         schema: type[BaseModel],
-        namespace: str,
         candidates: dict[str, type[BaseModel]],
     ) -> dict[str, models.Field]:
         overrides: dict[str, models.Field] = {}
         for name, field in schema.model_fields.items():
             annotation, multiple, nullable = _relation_type(field)
-            target: type[BaseModel] | None
-            if isinstance(annotation, type) and issubclass(
-                annotation, BaseModel
-            ):
+            target: type[BaseModel] | None = None
+            if isinstance(annotation, type) and annotation in self._names:
                 target = annotation
-            else:
-                target = _fhir_target(field, annotation, namespace, candidates)
-            if target is None or target not in self._names:
+            elif self._resolve_reference is not None:
+                target_name = self._resolve_reference(field, annotation)
+                if target_name is not None:
+                    target = candidates.get(target_name)
+            if target is None:
                 continue
             # Lazy same-app names let Django resolve forward links and cycles.
             related = self._names[target]
@@ -250,7 +216,9 @@ def register(
     packages: str | Iterable[str],
     module_name: str,
     *,
+    base_model: type[BaseModel] = BaseModel,
     exclude: str | Iterable[str] = (),
+    resolve_reference: ReferenceResolver | None = None,
     app_label: str | None = None,
 ) -> dict[str, type[models.Model]]:
     """Discover schemas and register their related models in a Django app.
@@ -258,11 +226,13 @@ def register(
     Call from the app's ``models.py`` with ``__name__``. Pass a package or
     module import path, or an iterable of paths. Exclude class names or
     qualified class, module, and package paths. Return the generated models
-    by class name.
+    by class name. Use base_model to select a schema hierarchy. An optional
+    resolve_reference(field, annotation) can name a target schema in the
+    same namespace for a field without a directly registered model type.
     """
     paths = [packages] if isinstance(packages, str) else sorted(set(packages))
     excluded = (exclude,) if isinstance(exclude, str) else tuple(exclude)
-    registry = ModelRegistry()
+    registry = ModelRegistry(resolve_reference=resolve_reference)
     for path in paths:
-        registry.discover(path, exclude=excluded)
+        registry.discover(path, base_model=base_model, exclude=excluded)
     return registry.build(module_name, app_label=app_label)

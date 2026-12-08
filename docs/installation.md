@@ -75,7 +75,7 @@ conversion, pass its Django name explicitly when calling the ORM.
 Django keeps its own primary key. Use a Pydantic alias such as `id` on an
 `external_id` field when you control the schema. For an existing schema,
 pass a `field_names` mapping from Pydantic names to Django field names.
-For example, use `{"id": "fhir_id"}` to store a FHIR identifier separately.
+For example, use `{"id": "external_id"}` to store an external identifier separately.
 Use the same mapping for fields with double underscores, such as
 `{"status__ext": "status_ext"}`.
 
@@ -91,35 +91,50 @@ generates the Django models, and registers their relationships.
 ```python
 from pydantic_djmodel import register
 
-fhir_models = register("fhir.resources", __name__)
+registered = register("records.schemas", __name__)
 ```
 
-`register()` accepts a package or module import path, or a list of paths.
-The return value maps generated classes by name, such as
-`fhir_models["Patient"]`. With `fhir.resources` 8.x the root scans the
-concrete resources defined in R5. The same rule applies to individual
-R5 modules such as `fhir.resources.patient`. Embedded backbone elements,
-complex datatypes and contained resources are stored as JSON in the parent
-row. The root scan skips the bundled historical releases.
-Exclusions accept a bare class name such as `AuditEvent`, a fully qualified
-class name such as
-`fhir.resources.patient.Patient`, or a fully qualified module or
-subpackage path. The scan skips excluded module trees.
+By default, discovery walks the selected package and its subpackages and
+collects Pydantic models at their definitions. Pass the import path of a
+versioned package to select that version. If a package keeps its current
+version at the root, exclude its historical subpackages explicitly.
 
-Root-level models keep their class names. Models in subpackages get the
-relative subpackage prefix. Keep the same discovery
-roots across migrations to preserve generated model names. The registry
-normalizes field names and prefixes Django's reserved names with `pydantic_`,
-so the FHIR `id` is stored in `pydantic_id` alongside Django's primary key.
+For example, suppose `records.schemas` defines an `Entity` base class,
+concrete entities such as `Order`, and embedded value types. Register the
+entities in the current version with this configuration.
 
-An annotation referring to a registered Pydantic class becomes a
-`ForeignKey`. A list of one registered class becomes a `ManyToManyField`.
-The registry also reads FHIR reference metadata when `fhir.resources` is
-installed. Single-target references resolve within their FHIR release.
-Polymorphic references and references to excluded models use JSON.
-FHIR canonical values keep their scalar mapping.
-Generated foreign keys protect linked rows from deletion. Assign resolved
-Django rows or their primary keys when saving a relationship.
+```python
+from pydantic_djmodel import register
+from records.schemas import Entity
+
+registered = register(
+    "records.schemas",
+    __name__,
+    base_model=Entity,
+    exclude=["Entity", "records.schemas.legacy"],
+)
+Order = registered["Order"]
+```
+
+`base_model` selects a class hierarchy. The base itself is eligible when it
+is defined in the scanned package. `exclude` accepts bare class names, fully
+qualified class names, and module or package paths. Excluded package trees
+are skipped before import. You can also pass a list of module paths to
+`register()`.
+
+A field annotated with a registered model becomes a `ForeignKey`. A list
+of that model becomes a `ManyToManyField`. Embedded models outside the
+selection use JSON. If your package represents references with custom
+types or metadata, supply `resolve_reference(field, annotation)`. It
+receives a Pydantic `FieldInfo` and the type after optional and list wrappers
+are unpacked. Return the registered schema's class name in the same Python
+namespace, or `None` to keep the default field mapping. Unregistered targets
+also use the default mapping.
+
+Root-level models keep their class names. Models in subpackages get a
+prefix derived from the relative subpackage path. Keep the same discovery
+roots across migrations to preserve model names. The registry prefixes
+reserved Django field names with `pydantic_`, including `pydantic_id`.
 
 ### Update generated models
 
@@ -131,10 +146,10 @@ generated Django field, require no schema migration. Use
 `python manage.py makemigrations --check --dry-run` in CI to detect missing
 migrations.
 
-If a previous migration registered the entire FHIR package, the narrower
-R5 selection can generate `DeleteModel` operations for embedded types and
-older releases. Review those operations and migrate any data you need before
-applying them.
+If an existing project relied on automatic FHIR reference mapping, pass
+an explicit resolver before generating the next migration. The
+[R5 integration test](https://github.com/opencarestack/pydantic-djmodel/blob/main/tests/fhir_migration_integration.py)
+shows the package, base class, exclusions and resolver used for that dataset.
 
 If a JSON field with stored references is becoming a relationship, stage
 the change so a data migration can resolve those references to local rows.
