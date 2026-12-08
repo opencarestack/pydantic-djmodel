@@ -43,7 +43,9 @@ class ClinicalNote(BaseModel):
     def set_models(*, exclude: str, fields: str) -> None:
         (app / 'models.py').write_text(
             'from pydantic_djmodel import register\n'
-            f'register({packages!r}, __name__, exclude={exclude!r})\n',
+            'from tests.fhir_models import r5_reference_target\n'
+            f'register({packages!r}, __name__, exclude={exclude!r}, '
+            'resolve_reference=r5_reference_target)\n',
             encoding='utf-8',
         )
         schemas.write_text(schema_source + fields, encoding='utf-8')

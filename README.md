@@ -44,11 +44,13 @@ In your app's `models.py`, pass an installed package name to the registry.
 ```python
 from pydantic_djmodel import register
 
-register("fhir.resources", __name__)
+register("records.schemas", __name__)
 ```
 
-The registry generates Django relationships for references with one
-registered target. Use Django's migration commands to create the tables.
+The registry discovers Pydantic models in the selected package. References
+to registered models become Django relationships. Use `base_model` and
+`exclude` to select which schemas get tables. Embedded models outside that
+selection are stored as JSON.
 
 See [the installation and usage guide](https://github.com/hiperhealth/pydantic-djmodel/blob/main/docs/installation.md)
 for field mappings, defaults, and upgrading from 0.1.0.

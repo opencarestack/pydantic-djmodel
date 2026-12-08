@@ -97,3 +97,30 @@ jobs:
           pip install dist/*.whl pytest pytest-django 'fhir.resources>=8,<9' \
             "$DJANGO_REQUIREMENT" "$PYDANTIC_REQUIREMENT"
           pytest
+
+  full-fhir-migrations:
+    needs: linter
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniconda-version: latest
+          channels: conda-forge,nodefaults
+          activate-environment: pydantic-djmodel-full-fhir
+          conda-solver: libmamba
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+      - name: Generate and apply full FHIR migrations
+        env:
+          RUN_FULL_FHIR_MIGRATIONS: '1'
+        run: |
+          pip install dist/*.whl pytest pytest-django 'fhir.resources>=8,<9' 'Django>=6,<7'
+          pytest -s -q tests/test_fhir.py::test_full_fhir_standard_migrations

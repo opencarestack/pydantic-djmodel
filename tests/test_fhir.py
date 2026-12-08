@@ -23,7 +23,6 @@ from tests.fhir_models import discover_fhir_models, fhir_field_names, schema_id
 def test_fhir_model_schema(schema: type[BaseModel]) -> None:
     """Preserve every FHIR field and generate a valid Django migration."""
     overrides = fhir_field_names(schema)
-    # The same model name appears in multiple FHIR releases.
     with isolate_apps():
         model = pydantic_to_django(
             schema, schema.__name__, app_label='tests', field_names=overrides
@@ -81,13 +80,7 @@ def test_fhir_medication() -> None:
     assert record.code == {'text': 'Example product'}
 
 
-@pytest.mark.parametrize(
-    'all_models', [True, False], ids=['all', 'autodetect']
-)
-def test_fhir_models_migrate_together(
-    tmp_path: Path, all_models: bool
-) -> None:
-    """Exercise Django migrations for the full graph and initial detection."""
+def _run_fhir_migrations(tmp_path: Path, *, all_models: bool) -> None:
     env = os.environ.copy()
     env['DJANGO_SETTINGS_MODULE'] = 'tests.settings'
     root = str(Path(__file__).resolve().parents[1])
@@ -97,6 +90,7 @@ def test_fhir_models_migrate_together(
     subprocess.run(
         [
             sys.executable,
+            '-u',
             '-c',
             'from tests.fhir_migration_integration import main; '
             f'main(all_models={all_models!r})',
@@ -105,3 +99,17 @@ def test_fhir_models_migrate_together(
         env=env,
         check=True,
     )
+
+
+def test_fhir_models_migrate_together(tmp_path: Path) -> None:
+    """Migrate an explicit selection of R5 modules."""
+    _run_fhir_migrations(tmp_path, all_models=False)
+
+
+@pytest.mark.skipif(
+    os.environ.get('RUN_FULL_FHIR_MIGRATIONS') != '1',
+    reason='Full standard migration run is exercised in dedicated CI',
+)
+def test_full_fhir_standard_migrations(tmp_path: Path) -> None:
+    """Migrate every automatically discovered R5 resource together."""
+    _run_fhir_migrations(tmp_path, all_models=True)

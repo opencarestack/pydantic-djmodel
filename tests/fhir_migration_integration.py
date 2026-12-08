@@ -1,19 +1,13 @@
-"""Run the complete FHIR model registry in a fresh Django process."""
+"""Migrate top-level R5 resources in a fresh Django process."""
 
-from functools import partial
-from importlib import invalidate_caches
 from pathlib import Path
 
 import django
 
 from django.apps import apps
-from django.apps.registry import Apps
 from django.conf import settings
 from django.core.management import call_command
-from django.db import connection, migrations, models
-from django.db.backends.base.schema import BaseDatabaseSchemaEditor
-from django.db.migrations.state import ModelState
-from django.db.migrations.writer import MigrationWriter
+from django.db import connection, models
 
 from tests.fhir_models import discover_fhir_models
 
@@ -26,13 +20,25 @@ def _check_orm_relationships() -> None:
     appointment_model = apps.get_model(FHIR_APP, 'Appointment')
 
     organization = organization_model.objects.create(pydantic_id='org-1')
+    contacts = [{'name': {'family': 'Example'}}]
+    address = [{'city': 'Recife'}]
+    contained = [{'resourceType': 'Organization', 'id': 'local-org'}]
     patient = patient_model.objects.create(
-        pydantic_id='patient-1', managing_organization=organization
+        pydantic_id='patient-1',
+        managing_organization=organization,
+        contact=contacts,
+        address=address,
+        contained=contained,
     )
-    assert (
-        patient_model.objects.get(pk=patient.pk).managing_organization
-        == organization
-    )
+    patient.refresh_from_db()
+    assert patient.managing_organization == organization
+    assert patient.contact == contacts
+    assert patient.address == address
+    assert patient.contained == contained
+    for name in ('contact', 'address', 'contained'):
+        assert isinstance(
+            patient_model._meta.get_field(name), models.JSONField
+        )
 
     old = appointment_model.objects.create(status='booked', participant=[])
     new = appointment_model.objects.create(status='booked', participant=[])
@@ -94,76 +100,39 @@ def _configure_fhir_app(*, all_models: bool) -> None:
         ]
     )
     (package / 'models.py').write_text(
+        'from fhir.resources.resource import Resource\n'
         'from pydantic_djmodel import register\n'
-        f'register({packages!r}, __name__)\n',
+        'from tests.fhir_models import R5_EXCLUDE, r5_reference_target\n'
+        f'register({packages!r}, __name__, base_model=Resource, '
+        'exclude=R5_EXCLUDE, resolve_reference=r5_reference_target)\n',
         encoding='utf-8',
     )
     settings.INSTALLED_APPS = [FHIR_APP]
     settings.MIGRATION_MODULES = {}
 
 
-def _create_tables(
-    registry: Apps,
-    editor: BaseDatabaseSchemaEditor,
-    *,
-    app_label: str,
-) -> None:
-    for model in registry.get_app_config(app_label).get_models():
-        editor.create_model(model)
-
-
-def _drop_tables(
-    registry: Apps,
-    editor: BaseDatabaseSchemaEditor,
-    *,
-    app_label: str,
-) -> None:
-    for model in registry.get_app_config(app_label).get_models():
-        editor.delete_model(model)
-
-
-def _write_initial_migration(app_label: str) -> None:
-    # Render the whole registry before creating tables. SQLite permits forward
-    # and circular references within the initial migration. This avoids
-    # repeatedly rebuilding the graph for individual AddField operations.
-    states = [
-        ModelState.from_model(model)
-        for model in apps.get_app_config(app_label).get_models()
-    ]
-    migration = migrations.Migration('0001_initial', app_label)
-    migration.initial = True
-    migration.operations = [
-        migrations.SeparateDatabaseAndState(
-            state_operations=[
-                migrations.CreateModel(state.name, list(state.fields.items()))
-                for state in states
-            ]
-        ),
-        migrations.RunPython(
-            partial(_create_tables, app_label=app_label),
-            partial(_drop_tables, app_label=app_label),
-        ),
-    ]
-    writer = MigrationWriter(migration)
-    Path(writer.path).write_text(writer.as_string(), encoding='utf-8')
-
-
 def main(*, all_models: bool) -> None:
-    """Migrate the complete graph or exercise standard initial detection."""
+    """Generate and apply standard migrations, then check the stored data."""
     _configure_fhir_app(all_models=all_models)
     django.setup()
     catalog = apps.get_app_config(FHIR_APP)
     live_models = list(catalog.get_models())
+    names = {model.__name__ for model in live_models}
     if all_models:
-        assert len(live_models) == len(discover_fhir_models())
+        assert names == {schema.__name__ for schema in discover_fhir_models()}
+        assert {'Binary', 'Bundle', 'Parameters', 'Patient'} <= names
+    else:
+        assert names == {
+            'Appointment',
+            'Observation',
+            'Organization',
+            'Patient',
+        }
 
     call_command('check')
-    if all_models:
-        _write_initial_migration(FHIR_APP)
-        invalidate_caches()
-    else:
-        call_command('makemigrations', FHIR_APP, verbosity=0)
-    call_command('migrate', verbosity=0)
+    call_command('makemigrations', FHIR_APP, interactive=False, verbosity=1)
+    assert list((Path(FHIR_APP) / 'migrations').glob('0*.py'))
+    call_command('migrate', verbosity=1)
     call_command(
         'makemigrations', FHIR_APP, check=True, dry_run=True, verbosity=0
     )
@@ -172,21 +141,17 @@ def main(*, all_models: bool) -> None:
         model._meta.db_table
         for model in catalog.get_models(include_auto_created=True)
     }
-    assert expected_tables <= set(connection.introspection.table_names())
+    assert expected_tables == {
+        name
+        for name in connection.introspection.table_names()
+        if name.startswith(f'{FHIR_APP}_')
+    }
 
     count = sum(
         isinstance(field, (models.ForeignKey, models.ManyToManyField))
         for model in live_models
         for field in model._meta.get_fields()
     )
-    if all_models:
-        assert count > 1000
-        for prefix in ('R4B', 'STU3'):
-            patient = catalog.get_model(f'{prefix}Patient')
-            organization = catalog.get_model(f'{prefix}Organization')
-            field = patient._meta.get_field('managing_organization')
-            assert field.related_model is organization
-
     observation = catalog.get_model('Observation')
     assert isinstance(observation._meta.get_field('subject'), models.JSONField)
     assert isinstance(
