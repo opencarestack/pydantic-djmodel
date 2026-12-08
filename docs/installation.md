@@ -94,10 +94,19 @@ from pydantic_djmodel import register
 registered = register("records.schemas", __name__)
 ```
 
-By default, discovery walks the selected package and its subpackages and
-collects Pydantic models at their definitions. Pass the import path of a
-versioned package to select that version. If a package keeps its current
-version at the root, exclude its historical subpackages explicitly.
+Discovery walks each requested package recursively. In a module without
+`__all__`, it selects public, locally defined schemas. Ordinary imports and
+wildcard imports alone do not register external schemas. If a module defines
+`__all__`, discovery uses that module's export list, including explicit
+re-exports. An empty list selects nothing from that module. Each submodule
+has its own export policy.
+
+Re-exporting a class under an alias selects the original class. A class
+discovered through several paths gets one Django model. In-package definitions
+keep their subpackage prefix, and external schemas keep their class name.
+
+Pass a versioned package’s import path to select that version. If the
+current version lives at the root, exclude historical subpackages explicitly.
 
 For example, suppose `records.schemas` defines an `Entity` base class,
 concrete entities such as `Order`, and embedded value types. Register the
@@ -111,15 +120,20 @@ registered = register(
     "records.schemas",
     __name__,
     base_model=Entity,
-    exclude=["Entity", "records.schemas.legacy"],
+    exclude=["records.schemas.legacy"],
 )
 Order = registered["Order"]
 ```
 
-`base_model` selects a class hierarchy. The base itself is eligible when it
-is defined in the scanned package. `exclude` accepts bare class names, fully
-qualified class names, and module or package paths. Excluded package trees
-are skipped before import. You can also pass a list of module paths to
+`base_model` selects strict subclasses. Discovery skips the selected base,
+Python abstract classes, and generic templates with unbound type parameters.
+A concrete model can still have concrete subclasses and its own table.
+To omit an instantiable shared parent, pass it as `base_model`, leave it out
+of the defining module's `__all__`, or exclude it explicitly.
+
+`exclude` accepts bare class names, fully qualified class names, and module
+or package paths. The registry skips excluded trees when walking a package
+and rejects re-exports whose defining path is excluded. You can also pass a list of module paths to
 `register()`.
 
 A field annotated with a registered model becomes a `ForeignKey`. A list
@@ -145,6 +159,10 @@ migrations. Pydantic-only changes, such as validators that do not change a
 generated Django field, require no schema migration. Use
 `python manage.py makemigrations --check --dry-run` in CI to detect missing
 migrations.
+
+When upgrading an existing app, review `CreateModel` and `DeleteModel`
+operations for modules with `__all__` or previously registered base classes.
+Move any data you need before applying a migration that drops a table.
 
 If an existing project relied on automatic FHIR reference mapping, pass
 an explicit resolver before generating the next migration. The

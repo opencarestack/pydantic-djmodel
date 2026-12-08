@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterable, Iterator
 from importlib import import_module
+from inspect import isabstract
 from pkgutil import iter_modules
 from sys import modules as imported_modules
 from types import ModuleType, UnionType
@@ -16,8 +17,14 @@ from pydantic_djmodel.core import camel_to_snake, pydantic_to_django
 ReferenceResolver = Callable[[FieldInfo, object], str | None]
 
 
+def _excluded(path: str, excluded: frozenset[str]) -> bool:
+    return any(
+        path == item or path.startswith(f'{item}.') for item in excluded
+    )
+
+
 def _modules(name: str, excluded: frozenset[str]) -> Iterator[ModuleType]:
-    if any(name == path or name.startswith(f'{path}.') for path in excluded):
+    if _excluded(name, excluded):
         return
     module = import_module(name)
     yield module
@@ -25,16 +32,32 @@ def _modules(name: str, excluded: frozenset[str]) -> Iterator[ModuleType]:
         yield from _modules(child.name, excluded)
 
 
-def _defined_schemas(
-    module: ModuleType, base_model: type[BaseModel]
+def _module_schemas(
+    module: ModuleType, base_model: type[BaseModel], excluded: frozenset[str]
 ) -> Iterator[type[BaseModel]]:
-    for value in vars(module).values():
-        if (
-            isinstance(value, type)
-            and value.__module__ == module.__name__
-            and issubclass(value, base_model)
+    exports = vars(module).get('__all__')
+    names = exports if exports is not None else vars(module)
+    for name in names:
+        if name in excluded or f'{module.__name__}.{name}' in excluded:
+            continue
+        if exports is None and (
+            name.startswith('_') or not name.isidentifier()
         ):
-            yield value
+            continue
+        # A package may list submodules in __all__ before importing them.
+        # The package walk visits those separately.
+        value = getattr(module, name, None)
+        if not isinstance(value, type) or not issubclass(value, base_model):
+            continue
+        if (
+            value is base_model
+            or isabstract(value)
+            or value.__pydantic_generic_metadata__['parameters']
+        ):
+            continue
+        if exports is None and value.__module__ != module.__name__:
+            continue
+        yield value
 
 
 def _field_names(schema: type[BaseModel]) -> dict[str, str]:
@@ -51,7 +74,7 @@ def _field_names(schema: type[BaseModel]) -> dict[str, str]:
 
 def _namespace(schema: type[BaseModel]) -> str:
     module_name = schema.__module__
-    if hasattr(imported_modules[module_name], '__path__'):
+    if hasattr(imported_modules.get(module_name), '__path__'):
         return module_name
     return module_name.rpartition('.')[0]
 
@@ -86,7 +109,7 @@ class ModelRegistry:
     ) -> None:
         self._resolve_reference = resolve_reference
         self._schemas: dict[str, type[BaseModel]] = {}
-        self._names: dict[type[BaseModel], str] = {}
+        self._local_names: dict[type[BaseModel], str] = {}
 
     @property
     def schemas(self) -> dict[str, type[BaseModel]]:
@@ -100,33 +123,34 @@ class ModelRegistry:
         base_model: type[BaseModel] = BaseModel,
         exclude: str | Iterable[str] = (),
     ) -> 'ModelRegistry':
-        """Collect schemas defined in an importable module or package tree.
+        """Collect public, concrete schemas in an importable module tree.
 
         Exclude bare class names, fully qualified class names, or fully
         qualified module or package names. Entire excluded modules and
-        packages are skipped during the scan. Only subclasses of base_model
-        (including the base itself if discovered) are collected.
+        packages are skipped during the scan. Select strict subclasses of
+        base_model. Each module's __all__ can explicitly select local
+        schemas and re-exports. Without it, collect public local definitions.
         """
         excluded = frozenset(
             (exclude,) if isinstance(exclude, str) else exclude
         )
         for module in _modules(package, excluded):
-            relative = module.__name__[len(package) + 1 :]
-            parent = (
-                relative
-                if hasattr(module, '__path__')
-                else relative.rpartition('.')[0]
-            )
-            prefix = ''.join(
-                part[:1].upper() + part[1:]
-                for part in parent.replace('.', '_').split('_')
-            )
-            for value in _defined_schemas(module, base_model):
-                key = f'{module.__name__}.{value.__qualname__}'
-                if value.__name__ in excluded or key in excluded:
+            for schema in _module_schemas(module, base_model, excluded):
+                origin = schema.__module__
+                key = f'{origin}.{schema.__qualname__}'
+                if schema.__name__ in excluded or _excluded(key, excluded):
                     continue
-                self._schemas[key] = value
-                self._names.setdefault(value, f'{prefix}{value.__name__}')
+                self._schemas[key] = schema
+                if origin == package or origin.startswith(f'{package}.'):
+                    # A re-export must not rename an existing model/table.
+                    parent = _namespace(schema)[len(package) + 1 :]
+                    prefix = ''.join(
+                        part[:1].upper() + part[1:]
+                        for part in parent.replace('.', '_').split('_')
+                    )
+                    self._local_names.setdefault(
+                        schema, f'{prefix}{schema.__name__}'
+                    )
         return self
 
     def build(
@@ -139,12 +163,16 @@ class ModelRegistry:
         """
         registered: dict[str, str] = {}
         namespaces: dict[str, dict[str, type[BaseModel]]] = {}
+        names = {
+            schema: self._local_names.get(schema, schema.__name__)
+            for schema in self._schemas.values()
+        }
         for key, schema in sorted(self._schemas.items()):
-            name = self._names[schema].lower()
+            name = names[schema].lower()
             if name in registered:
                 raise ValueError(
                     f'{registered[name]} and {key} map to the same Django '
-                    f'model name {self._names[schema]!r}'
+                    f'model name {names[schema]!r}'
                 )
             registered[name] = key
             namespaces.setdefault(_namespace(schema), {})[schema.__name__] = (
@@ -152,10 +180,8 @@ class ModelRegistry:
             )
 
         generated: dict[str, type[models.Model]] = {}
-        for schema in sorted(
-            self._schemas.values(), key=self._names.__getitem__
-        ):
-            name = self._names[schema]
+        for schema in sorted(names, key=names.__getitem__):
+            name = names[schema]
             namespace = _namespace(schema)
             candidates = namespaces[namespace]
             if not schema.__pydantic_complete__:
@@ -168,7 +194,7 @@ class ModelRegistry:
                 module_name,
                 app_label=app_label,
                 field_names=_field_names(schema),
-                field_overrides=self._relationships(schema, candidates),
+                field_overrides=self._relationships(schema, candidates, names),
             )
         return generated
 
@@ -176,12 +202,13 @@ class ModelRegistry:
         self,
         schema: type[BaseModel],
         candidates: dict[str, type[BaseModel]],
+        names: dict[type[BaseModel], str],
     ) -> dict[str, models.Field]:
         overrides: dict[str, models.Field] = {}
         for name, field in schema.model_fields.items():
             annotation, multiple, nullable = _relation_type(field)
             target: type[BaseModel] | None = None
-            if isinstance(annotation, type) and annotation in self._names:
+            if isinstance(annotation, type) and annotation in names:
                 target = annotation
             elif self._resolve_reference is not None:
                 target_name = self._resolve_reference(field, annotation)
@@ -190,7 +217,7 @@ class ModelRegistry:
             if target is None:
                 continue
             # Lazy same-app names let Django resolve forward links and cycles.
-            related = self._names[target]
+            related = names[target]
             blank = nullable or not field.is_required()
             if multiple:
                 overrides[name] = models.ManyToManyField(
