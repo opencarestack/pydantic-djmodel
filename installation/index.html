@@ -190,7 +190,7 @@ conversion, pass its Django name explicitly when calling the ORM.
 Django keeps its own primary key. Use a Pydantic alias such as <code class="language-python highlight"><span class="nb">id</span></code> on an
 <code class="language-python highlight"><span class="n">external_id</span></code> field when you control the schema. For an existing schema,
 pass a <code class="language-python highlight"><span class="n">field_names</span></code> mapping from Pydantic names to Django field names.
-For example, use <code class="language-python highlight"><span class="p">{</span><span class="s2">&quot;id&quot;</span><span class="p">:</span> <span class="s2">&quot;fhir_id&quot;</span><span class="p">}</span></code> to store a FHIR identifier separately.
+For example, use <code class="language-python highlight"><span class="p">{</span><span class="s2">&quot;id&quot;</span><span class="p">:</span> <span class="s2">&quot;external_id&quot;</span><span class="p">}</span></code> to store an external identifier separately.
 Use the same mapping for fields with double underscores, such as
 <code class="language-python highlight"><span class="p">{</span><span class="s2">&quot;status__ext&quot;</span><span class="p">:</span> <span class="s2">&quot;status_ext&quot;</span><span class="p">}</span></code>.</p>
 <p>Validate the input with Pydantic and serialize nested values with
@@ -201,33 +201,54 @@ and constraints are applied during Pydantic validation.</p>
 generates the Django models, and registers their relationships.</p>
 <div class="language-python highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pydantic_djmodel</span><span class="w"> </span><span class="kn">import</span> <span class="n">register</span>
 
-<span class="n">fhir_models</span> <span class="o">=</span> <span class="n">register</span><span class="p">(</span>
-    <span class="s2">&quot;fhir.resources&quot;</span><span class="p">,</span>
-    <span class="vm">__name__</span><span class="p">,</span>
-    <span class="n">exclude</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;fhir.resources.R4B&quot;</span><span class="p">,</span> <span class="s2">&quot;fhir.resources.STU3&quot;</span><span class="p">,</span> <span class="s2">&quot;AuditEvent&quot;</span><span class="p">],</span>
-<span class="p">)</span>
+<span class="n">registered</span> <span class="o">=</span> <span class="n">register</span><span class="p">(</span><span class="s2">&quot;records.schemas&quot;</span><span class="p">,</span> <span class="vm">__name__</span><span class="p">)</span>
 </code></pre></div>
-<p><code class="language-python highlight"><span class="n">register</span><span class="p">()</span></code> accepts a package or module import path, or a list of paths.
-The return value maps generated classes by name, such as
-<code class="language-python highlight"><span class="n">fhir_models</span><span class="p">[</span><span class="s2">&quot;Patient&quot;</span><span class="p">]</span></code>. Omit <code class="language-python highlight"><span class="n">exclude</span></code> to register the entire package.
-Exclusions accept a bare class name such as <code class="language-python highlight"><span class="n">AuditEvent</span></code>, a fully qualified
-class name such as
-<code class="language-python highlight"><span class="n">fhir</span><span class="o">.</span><span class="n">resources</span><span class="o">.</span><span class="n">patient</span><span class="o">.</span><span class="n">PatientContact</span></code>, or a fully qualified module or
-subpackage path. The scan skips excluded module trees.</p>
-<p>Root-level models keep their class names. Models in subpackages get the
-relative subpackage prefix. Scanning all of <code class="language-python highlight"><span class="n">fhir</span><span class="o">.</span><span class="n">resources</span></code> therefore
-produces <code class="language-python highlight"><span class="n">Patient</span></code>, <code class="language-python highlight"><span class="n">R4BPatient</span></code>, and <code class="language-python highlight"><span class="n">STU3Patient</span></code>. Keep the same discovery
-roots across migrations to preserve generated model names. The registry
-normalizes field names and prefixes Django's reserved names with <code class="language-python highlight"><span class="n">pydantic_</span></code>,
-so the FHIR <code class="language-python highlight"><span class="nb">id</span></code> is stored in <code class="language-python highlight"><span class="n">pydantic_id</span></code> alongside Django's primary key.</p>
-<p>An annotation referring to a registered Pydantic class becomes a
-<code class="language-python highlight"><span class="n">ForeignKey</span></code>. A list of one registered class becomes a <code class="language-python highlight"><span class="n">ManyToManyField</span></code>.
-The registry also reads FHIR reference metadata when <code class="language-python highlight"><span class="n">fhir</span><span class="o">.</span><span class="n">resources</span></code> is
-installed. Single-target references resolve within their FHIR release.
-Polymorphic references and references to excluded models use JSON. FHIR
-embedded data and canonical values keep their default field mappings.
-Generated foreign keys protect linked rows from deletion. Assign resolved
-Django rows or their primary keys when saving a relationship.</p>
+<p>Discovery walks each requested package recursively. In a module without
+<code class="language-python highlight"><span class="n">__all__</span></code>, it selects public, locally defined schemas. Ordinary imports and
+wildcard imports alone do not register external schemas. If a module defines
+<code class="language-python highlight"><span class="n">__all__</span></code>, discovery uses that module's export list, including explicit
+re-exports. An empty list selects nothing from that module. Each submodule
+has its own export policy.</p>
+<p>Re-exporting a class under an alias selects the original class. A class
+discovered through several paths gets one Django model. In-package definitions
+keep their subpackage prefix, and external schemas keep their class name.</p>
+<p>Pass a versioned package’s import path to select that version. If the
+current version lives at the root, exclude historical subpackages explicitly.</p>
+<p>For example, suppose <code class="language-python highlight"><span class="n">records</span><span class="o">.</span><span class="n">schemas</span></code> defines an <code class="language-python highlight"><span class="n">Entity</span></code> base class,
+concrete entities such as <code class="language-python highlight"><span class="n">Order</span></code>, and embedded value types. Register the
+entities in the current version with this configuration.</p>
+<div class="language-python highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pydantic_djmodel</span><span class="w"> </span><span class="kn">import</span> <span class="n">register</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">records.schemas</span><span class="w"> </span><span class="kn">import</span> <span class="n">Entity</span>
+
+<span class="n">registered</span> <span class="o">=</span> <span class="n">register</span><span class="p">(</span>
+    <span class="s2">&quot;records.schemas&quot;</span><span class="p">,</span>
+    <span class="vm">__name__</span><span class="p">,</span>
+    <span class="n">base_model</span><span class="o">=</span><span class="n">Entity</span><span class="p">,</span>
+    <span class="n">exclude</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;records.schemas.legacy&quot;</span><span class="p">],</span>
+<span class="p">)</span>
+<span class="n">Order</span> <span class="o">=</span> <span class="n">registered</span><span class="p">[</span><span class="s2">&quot;Order&quot;</span><span class="p">]</span>
+</code></pre></div>
+<p><code class="language-python highlight"><span class="n">base_model</span></code> selects strict subclasses. Discovery skips the selected base,
+Python abstract classes, and generic templates with unbound type parameters.
+A concrete model can still have concrete subclasses and its own table.
+To omit an instantiable shared parent, pass it as <code class="language-python highlight"><span class="n">base_model</span></code>, leave it out
+of the defining module's <code class="language-python highlight"><span class="n">__all__</span></code>, or exclude it explicitly.</p>
+<p><code class="language-python highlight"><span class="n">exclude</span></code> accepts bare class names, fully qualified class names, and module
+or package paths. The registry skips excluded trees when walking a package
+and rejects re-exports whose defining path is excluded. You can also pass a list of module paths to
+<code class="language-python highlight"><span class="n">register</span><span class="p">()</span></code>.</p>
+<p>A field annotated with a registered model becomes a <code class="language-python highlight"><span class="n">ForeignKey</span></code>. A list
+of that model becomes a <code class="language-python highlight"><span class="n">ManyToManyField</span></code>. Embedded models outside the
+selection use JSON. If your package represents references with custom
+types or metadata, supply <code class="language-python highlight"><span class="n">resolve_reference</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="n">annotation</span><span class="p">)</span></code>. It
+receives a Pydantic <code class="language-python highlight"><span class="n">FieldInfo</span></code> and the type after optional and list wrappers
+are unpacked. Return the registered schema's class name in the same Python
+namespace, or <code class="language-python highlight"><span class="kc">None</span></code> to keep the default field mapping. Unregistered targets
+also use the default mapping.</p>
+<p>Root-level models keep their class names. Models in subpackages get a
+prefix derived from the relative subpackage path. Keep the same discovery
+roots across migrations to preserve model names. The registry prefixes
+reserved Django field names with <code class="language-python highlight"><span class="n">pydantic_</span></code>, including <code class="language-python highlight"><span class="n">pydantic_id</span></code>.</p>
 <h3 id="update-generated-models">Update generated models</h3>
 <p>After upgrading the schema package or changing the registry selection, run
 <code class="language-python highlight"><span class="n">python</span> <span class="n">manage</span><span class="o">.</span><span class="n">py</span> <span class="n">makemigrations</span> <span class="n">records</span></code> and review the new migration.
@@ -236,6 +257,13 @@ migrations. Pydantic-only changes, such as validators that do not change a
 generated Django field, require no schema migration. Use
 <code class="language-python highlight"><span class="n">python</span> <span class="n">manage</span><span class="o">.</span><span class="n">py</span> <span class="n">makemigrations</span> <span class="o">--</span><span class="n">check</span> <span class="o">--</span><span class="n">dry</span><span class="o">-</span><span class="n">run</span></code> in CI to detect missing
 migrations.</p>
+<p>When upgrading an existing app, review <code class="language-python highlight"><span class="n">CreateModel</span></code> and <code class="language-python highlight"><span class="n">DeleteModel</span></code>
+operations for modules with <code class="language-python highlight"><span class="n">__all__</span></code> or previously registered base classes.
+Move any data you need before applying a migration that drops a table.</p>
+<p>If an existing project relied on automatic FHIR reference mapping, pass
+an explicit resolver before generating the next migration. The
+<a href="https://github.com/opencarestack/pydantic-djmodel/blob/main/tests/fhir_migration_integration.py">R5 integration test</a>
+shows the package, base class, exclusions and resolver used for that dataset.</p>
 <p>If a JSON field with stored references is becoming a relationship, stage
 the change so a data migration can resolve those references to local rows.
 Adding or removing a model from discovery can create or drop its table.
