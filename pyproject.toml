@@ -1,6 +1,6 @@
 [project]
 name = "pydantic-djmodel"
-version = "0.2.0"
+version = "0.3.0"
 description = "pydantic-djmodel is a Python library that converts Pydantic BaseModels into Django ORM models."
 readme = "README.md"
 authors = [

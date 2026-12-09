@@ -10,7 +10,7 @@ def get_version() -> str:
     try:
         return importlib_metadata.version(__name__)
     except importlib_metadata.PackageNotFoundError:  # pragma: no cover
-        return '0.2.0'
+        return '0.3.0'
 
 
 version = get_version()
