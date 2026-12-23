@@ -18,6 +18,10 @@ jobs:
     name: Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      PYPI_TRUSTED_PUBLISHING: ${{ vars.PYPI_TRUSTED_PUBLISHING == 'true' }}
+    outputs:
+      distributions: ${{ steps.distributions.outputs.artifact-id }}
 
     defaults:
       run:
@@ -48,15 +52,29 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          POETRY_PYPI_TOKEN_PYPI: ${{ secrets.PYPI_TOKEN }}
+          POETRY_PYPI_TOKEN_PYPI: ${{ vars.PYPI_TRUSTED_PUBLISHING != 'true' && secrets.PYPI_TOKEN || '' }}
         run: makim release.dry
 
       - name: Release command
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          POETRY_PYPI_TOKEN_PYPI: ${{ secrets.PYPI_TOKEN }}
+          POETRY_PYPI_TOKEN_PYPI: ${{ vars.PYPI_TRUSTED_PUBLISHING != 'true' && secrets.PYPI_TOKEN || '' }}
         run: makim release.ci
+
+      # semantic-release only builds distributions for a new version.
+      - name: Store release distributions for Trusted Publishing
+        id: distributions
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          env.PYPI_TRUSTED_PUBLISHING == 'true' && hashFiles('dist/*.whl') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-distributions
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
 
       - name: Generate documentation with changes from semantic-release
         run: makim docs.build
@@ -67,3 +85,17 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./build
+
+  publish:
+    needs: release
+    if: github.event_name == 'workflow_dispatch' && needs.release.outputs.distributions != ''
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

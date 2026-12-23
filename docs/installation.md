@@ -4,13 +4,13 @@ Use Python 3.10 or later, Pydantic 2.10.6 or later in the 2.x series, and
 Django 5.2 or 6.x. Django 6.0 requires Python 3.12 or later.
 
 ```bash
-pip install "pydantic-djmodel>=0.2.0"
+pip install "pydantic-djmodel>=0.3.0"
 ```
 
 To install a specific commit from GitHub, use its commit SHA:
 
 ```bash
-pip install "pydantic-djmodel @ git+https://github.com/hiperhealth/pydantic-djmodel.git@<commit-sha>"
+pip install "pydantic-djmodel @ git+https://github.com/opencarestack/pydantic-djmodel.git@<commit-sha>"
 ```
 
 ## Add a model to your app
@@ -85,14 +85,51 @@ and constraints are applied during Pydantic validation.
 
 ## Discover models from a package
 
-One `register()` call in your Django app's `models.py` discovers the schemas,
-generates the Django models, and registers their relationships.
+To generate related models automatically, put the Pydantic schemas in a
+separate module such as `records/schemas.py`.
+
+```python
+from pydantic import BaseModel
+
+
+class Author(BaseModel):
+    name: str
+
+
+class Book(BaseModel):
+    title: str
+    author: Author
+```
+
+In `records/models.py`, call `register()` once. Django discovers the generated
+classes during app loading. Binding them to module names also lets other
+modules import them directly.
 
 ```python
 from pydantic_djmodel import register
 
 registered = register("records.schemas", __name__)
+Author = registered["Author"]
+Book = registered["Book"]
 ```
+
+Run the same `check`, `makemigrations records`, and `migrate` commands as
+above. Django creates two tables with a foreign key from `Book` to `Author`.
+Pass the saved Django instance as `author=author` or its primary key as
+`author_id=author.pk`. A nested Pydantic dump would give Django a dictionary
+instead.
+
+```python
+from records import schemas
+from records.models import Author, Book
+
+data = schemas.Book(title="Earthsea", author={"name": "Ursula"})
+author = Author.objects.create(**data.author.model_dump())
+book = Book.objects.create(title=data.title, author=author)
+assert Book.objects.get(pk=book.pk).author.name == "Ursula"
+```
+
+### Select schemas
 
 Discovery walks each requested package recursively. In a module without
 `__all__`, it selects public, locally defined schemas. Ordinary imports and
@@ -151,6 +188,20 @@ roots across migrations to preserve model names. The registry prefixes
 reserved Django field names with `pydantic_`, including `pydantic_id`.
 
 ### Update generated models
+
+For example, add `tags: list[str] = []` to the Pydantic `Book` class in
+`records/schemas.py`. Leave `records/models.py` unchanged.
+
+```bash
+python manage.py makemigrations records
+# Review the AddField operation in records/migrations/.
+python manage.py migrate
+python manage.py makemigrations --check --dry-run
+```
+
+Existing books get an empty list. Commit the migration alongside the schema
+change. Django rebuilds the model classes at startup, but only the migration
+commands write migration files and update the database.
 
 After upgrading the schema package or changing the registry selection, run
 `python manage.py makemigrations records` and review the new migration.

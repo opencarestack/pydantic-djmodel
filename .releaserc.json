@@ -9,9 +9,9 @@
     [
       "@semantic-release/exec",
       {
-        "verifyConditionsCmd": "test -n \"$POETRY_PYPI_TOKEN_PYPI\" || { echo 'Set the PYPI_TOKEN secret before releasing.' >&2; exit 1; }",
+        "verifyConditionsCmd": "test \"$PYPI_TRUSTED_PUBLISHING\" = true || test -n \"$POETRY_PYPI_TOKEN_PYPI\" || { echo 'Configure Trusted Publishing or set the PYPI_TOKEN secret before releasing.' >&2; exit 1; }",
         "prepareCmd": "poetry version ${nextRelease.version} && sed -i \"s/^        return '[0-9][^']*'$/        return '${nextRelease.version}'/\" src/pydantic_djmodel/__init__.py && poetry build",
-        "publishCmd": "poetry publish --no-interaction >&2"
+        "publishCmd": "test \"$PYPI_TRUSTED_PUBLISHING\" = true || poetry publish --no-interaction >&2"
       }
     ],
     [
