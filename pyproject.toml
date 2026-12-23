@@ -14,8 +14,8 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/hiperhealth/pydantic-djmodel"
-Issues = "https://github.com/hiperhealth/pydantic-djmodel/issues"
+Repository = "https://github.com/opencarestack/pydantic-djmodel"
+Issues = "https://github.com/opencarestack/pydantic-djmodel/issues"
 
 [build-system]
 requires = ["poetry-core>=2,<3"]

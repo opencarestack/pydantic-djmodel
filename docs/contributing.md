@@ -1,6 +1,6 @@
 # Contributing
 
-Fork the [upstream repository](https://github.com/hiperhealth/pydantic-djmodel)
+Fork the [upstream repository](https://github.com/opencarestack/pydantic-djmodel)
 and create a working branch from its `main` branch. The package lives in
 `src/pydantic_djmodel`, and the sample Django app lives in `tests`.
 
@@ -20,12 +20,29 @@ poetry build
 
 The pytest suite creates an SQLite database and checks both migration
 generation and an ORM write and read. Open issues and pull requests in the
-[upstream repository](https://github.com/hiperhealth/pydantic-djmodel).
+[upstream repository](https://github.com/opencarestack/pydantic-djmodel).
 
 ## Release
 
-This project uses semantic-release in order to cut a new release based on the
-commit-message.
+Manually dispatch the Release workflow from `main` in
+`opencarestack/pydantic-djmodel`. Pushes and pull requests do not publish.
+If semantic-release selects a new version, Poetry builds the wheel and
+source archive for that version.
+
+The existing release path uses the `PYPI_TOKEN` secret. To switch to
+[PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/adding-a-publisher/),
+a maintainer must first configure the following.
+
+1. Create a GitHub environment named `pypi` and restrict it to `main`.
+2. In the PyPI project's Publishing settings, add a GitHub publisher with
+   owner `opencarestack`, repository `pydantic-djmodel`, workflow filename
+   `release.yaml`, and environment `pypi`.
+3. Set the GitHub repository variable `PYPI_TRUSTED_PUBLISHING` to `true`.
+   The dedicated publish job will upload the built distributions using
+   GitHub's identity token. Poetry skips its own upload in this mode.
+4. After a successful release, verify the new version in a fresh environment
+   outside the checkout using the [installation example](installation.md).
+   Retire the old PyPI token and remove its GitHub secret.
 
 ### Commit message format
 

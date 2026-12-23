@@ -1,5 +1,5 @@
 site_name: pydantic-djmodel
-repo_url: https://github.com/hiperhealth/pydantic-djmodel
+repo_url: https://github.com/opencarestack/pydantic-djmodel
 docs_dir: ./docs/
 site_dir: ./build/
 # extra_css:
